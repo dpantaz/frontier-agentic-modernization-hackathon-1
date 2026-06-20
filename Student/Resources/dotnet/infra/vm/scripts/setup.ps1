@@ -57,22 +57,40 @@ $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";
             [System.Environment]::GetEnvironmentVariable("Path", "User")
 Write-Log "Git and NuGet installed."
 
-# -- 3. Install SQL Server Express 2019 ---------------------------------------
-Write-Log "Installing SQL Server Express 2019..."
-choco install sql-server-express -y --no-progress -version='2019.20190106' `
-    --params="'/InstanceName:SQLEXPRESS /AddCurrentUserAsSqlAdmin'" `
-    2>&1 | Tee-Object -Append -FilePath $LogFile
-
-# Wait for SQL Server service to start
+# -- 3. SQL Server Express 2019 (pre-installed from marketplace image) ---------
+# The VM image already includes SQL Server Express 2019 as the default instance.
+# Just wait for the service to be running.
+Write-Log "Waiting for SQL Server (pre-installed from VM image)..."
 $retries = 0
 while ($retries -lt 10) {
-    $svc = Get-Service -Name "MSSQL`$SQLEXPRESS" -ErrorAction SilentlyContinue
+    $svc = Get-Service -Name "MSSQLSERVER" -ErrorAction SilentlyContinue
     if ($svc -and $svc.Status -eq "Running") { break }
     Write-Log "Waiting for SQL Server service... ($retries)"
     Start-Sleep -Seconds 10
     $retries++
 }
 Write-Log "SQL Server Express ready."
+
+# -- 3b. Ensure SYSTEM is sysadmin (marketplace images don't add it) -----------
+Write-Log "Bootstrapping SQL sysadmin via single-user mode..."
+Stop-Service -Name "MSSQLSERVER" -Force
+Stop-Service -Name "SQLSERVERAGENT" -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 5
+net start mssqlserver /m"SQLCMD" 2>&1 | Tee-Object -Append -FilePath $LogFile
+Start-Sleep -Seconds 10
+sqlcmd -S localhost -E -Q "ALTER SERVER ROLE sysadmin ADD MEMBER [NT AUTHORITY\SYSTEM];" 2>&1 | Tee-Object -Append -FilePath $LogFile
+net stop mssqlserver 2>&1 | Tee-Object -Append -FilePath $LogFile
+Start-Sleep -Seconds 5
+Start-Service -Name "MSSQLSERVER"
+Start-Service -Name "SQLSERVERAGENT" -ErrorAction SilentlyContinue
+$retries2 = 0
+while ($retries2 -lt 10) {
+    $svc2 = Get-Service -Name "MSSQLSERVER" -ErrorAction SilentlyContinue
+    if ($svc2 -and $svc2.Status -eq "Running") { break }
+    Start-Sleep -Seconds 5
+    $retries2++
+}
+Write-Log "SQL Server sysadmin bootstrapped."
 
 # -- 4. Enable IIS with ASP.NET 4.x -------------------------------------------
 Write-Log "Enabling IIS features..."

@@ -2,7 +2,25 @@ Set-StrictMode -Off
 $ErrorActionPreference = "Stop"
 
 # 1. Enable Mixed Mode Authentication (LoginMode 2 = SQL + Windows auth)
-$regPath = "HKLM:\SOFTWARE\Microsoft\Microsoft SQL Server\MSSQL15.SQLEXPRESS\MSSQLServer"
+# Dynamically resolve the SQL Server instance registry path
+$instanceNamesPath = "HKLM:\SOFTWARE\Microsoft\Microsoft SQL Server\Instance Names\SQL"
+if (-not (Test-Path $instanceNamesPath)) {
+    throw "SQL Server Instance Names registry key not found. Is SQL Server installed?"
+}
+$instanceProps = Get-ItemProperty -Path $instanceNamesPath
+# Prefer MSSQLSERVER (default instance), fall back to first found
+$instanceId = $instanceProps.MSSQLSERVER
+if (-not $instanceId) {
+    $instanceId = $instanceProps.SQLEXPRESS
+}
+if (-not $instanceId) {
+    # Grab the first instance available
+    $instanceId = ($instanceProps.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' } | Select-Object -First 1).Value
+}
+if (-not $instanceId) {
+    throw "No SQL Server instance found in registry."
+}
+$regPath = "HKLM:\SOFTWARE\Microsoft\Microsoft SQL Server\$instanceId\MSSQLServer"
 if (-not (Test-Path $regPath)) {
     throw "SQL Server registry path not found: $regPath"
 }
@@ -11,10 +29,12 @@ Set-ItemProperty -Path $regPath -Name "LoginMode" -Value 2
 Write-Host "Mixed mode auth enabled."
 
 # 2. Enable TCP/IP and set static port 1433 via WMI
+# Determine the instance name for WMI (MSSQLSERVER or SQLEXPRESS)
+$wmiInstanceName = if ($instanceProps.MSSQLSERVER) { "MSSQLSERVER" } elseif ($instanceProps.SQLEXPRESS) { "SQLEXPRESS" } else { ($instanceProps.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' } | Select-Object -First 1).Name }
 try {
     [void][reflection.assembly]::LoadWithPartialName("Microsoft.SqlServer.SqlWmiManagement")
     $mc  = New-Object Microsoft.SqlServer.Management.Smo.Wmi.ManagedComputer "localhost"
-    $tcp = $mc.ServerInstances["SQLEXPRESS"].ServerProtocols["Tcp"]
+    $tcp = $mc.ServerInstances[$wmiInstanceName].ServerProtocols["Tcp"]
     $tcp.IsEnabled = $true
     $tcp.Alter()
     $ipAll = $tcp.IPAddresses["IPAll"]
@@ -31,10 +51,11 @@ netsh advfirewall firewall add rule `
     name="SQL Server DMS" protocol=TCP dir=in localport=1433 action=allow | Out-Null
 Write-Host "Firewall rule added for port 1433."
 
-# 4. Restart SQL Server Express to apply mixed-mode and TCP/IP changes
-Restart-Service -Name "MSSQL`$SQLEXPRESS" -Force
+# 4. Restart SQL Server to apply mixed-mode and TCP/IP changes
+$sqlServiceName = if ($wmiInstanceName -eq "MSSQLSERVER") { "MSSQLSERVER" } else { "MSSQL`$$wmiInstanceName" }
+Restart-Service -Name $sqlServiceName -Force
 Start-Sleep -Seconds 20
-Write-Host "SQL Server Express restarted."
+Write-Host "SQL Server restarted."
 
 # 5. Create or reset the DMS source login
 $password = "${sql_migration_password}"
