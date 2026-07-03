@@ -157,9 +157,6 @@ resource "azurerm_windows_virtual_machine" "vm" {
     version   = "latest"
   }
 
-  provision_vm_agent                = true
-  vm_agent_platform_updates_enabled = true
-
   tags = {
     environment = "legacy-demo"
     application = "ContosoUniversity"
